@@ -19,6 +19,9 @@ dev = [
     "websockets>=12",   # for mock r2d2 server in tests
 ]
 
+[project.optional-dependencies]
+droid = ["scipy>=1.10", "PyYAML>=6", "msgpack>=1.0"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

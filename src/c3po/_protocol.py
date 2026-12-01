@@ -103,6 +103,20 @@ class Observation:
 
 
 @dataclass
+class SlewTo:
+    """One reviewed native slew. No software cancellation or episode reset."""
+
+    request_id: str
+    target: list[float]
+    start: list[float]
+    gripper: float
+    start_gripper: float
+    policy: dict[str, Any]
+    speed_scale: float = 1.0
+    type: str = field(default="slew_to", init=False)
+
+
+@dataclass
 class ResetEpisode:
     """Sent by c3po to mark the start of a new episode (for recording)."""
 
@@ -262,6 +276,7 @@ _MESSAGE_REGISTRY: dict[str, type] = {
     "describe": DescribeRequest,
     "describe_response": DescribeResponse,
     "action": Action,
+    "slew_to": SlewTo,
     "observation": Observation,
     "reset_episode": ResetEpisode,
     "configure": Configure,

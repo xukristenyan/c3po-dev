@@ -1,0 +1,25 @@
+{
+  "source": "Local r2d2-dev Franka DROID_RESET_JOINTS and ImpedanceExecutor.reset_arm defaults",
+  "source_files": [
+    "../r2d2-dev/plugins/lerobot_robot_franka/src/lerobot_robot_franka/franka.py",
+    "../r2d2-dev/plugins/lerobot_robot_franka/src/lerobot_robot_franka/impedance_executor.py"
+  ],
+  "joint_order": [
+    "panda_joint1",
+    "panda_joint2",
+    "panda_joint3",
+    "panda_joint4",
+    "panda_joint5",
+    "panda_joint6",
+    "panda_joint7"
+  ],
+  "joints": [
+    0,
+    -0.6283185307179586,
+    0,
+    -2.5132741228718345,
+    0,
+    1.8849555921538759,
+    0
+  ]
+}

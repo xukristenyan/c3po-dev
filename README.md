@@ -348,3 +348,40 @@ A background thread reads raw bytes from the controlling TTY using `termios` + `
 ## 10. Versioning and Compatibility
 
 c3po follows semantic versioning. Compatible with any r2d2 server reporting the same `api_version` major number. The `describe` manifest is the sole compatibility contract — as long as the manifest structure and protocol remain backward‑compatible within a major version, c3po and r2d2 can be upgraded independently.
+
+## Atomic stereo camera streaming
+
+`StereoStream` uses the same websocket-client background callback pattern as
+the existing camera transport, on r2d2's read-only `/stereo/<camera>` route.
+It retains only the latest complete pair and automatically reconnects.
+Disconnected/unavailable streams clear their cached pair. `max_age` measures
+local time since receipt; it does not prove exposure age across host clocks.
+Capture timestamps and their clock domain are returned unchanged. No robot
+state synchronization is implied.
+
+```python
+from c3po import StereoStream
+
+with StereoStream("wrist_zed", host="10.42.0.1", port=9090) as stream:
+    pair = stream.get_pair(timeout=5)
+    next_pair = stream.get_pair(after=pair.capture_id, timeout=5)
+    # pair.left_rgb, pair.right_rgb: immutable RGB uint8 arrays
+    # pair.calibration: left_K, right_K, baseline_m, calibration_id, ...
+    # pair.capture: session_id, sequence, timestamp_ns, clock domain, ...
+
+# Future scene stream (enable scene_zed in station YAML first):
+# with StereoStream("scene_zed") as scene: ...
+```
+
+An existing `Robot` also exposes `stereo_cameras` and
+`get_stereo_pair(camera, timeout=5, max_age=.5, after=None)`. Streams open lazily
+and close with the Robot. Existing RGB/depth observation keys are preserved;
+stereo pairs do not overwrite independently resized legacy frames. Use the
+standalone `StereoStream` for observation-only tests without a control handshake.
+
+FastFS inference belongs to the consuming application and is not a c3po dependency.
+# DROID Workstation Integration
+
+For official OpenPI `pi05_droid` execution and RPent integration, see
+[the DROID workstation guide](docs/droid.md). This optional module provides
+15 Hz execution, calibrated RGB-D, Cartesian primitives, and offline tests.

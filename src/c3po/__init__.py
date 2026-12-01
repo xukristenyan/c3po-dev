@@ -16,6 +16,8 @@ Usage::
 
 __all__ = [
     "Robot",
+    "StereoStream",
+    "StereoPair",
     "RobotNotFoundError",
     "RobotDisconnectedError",
     "IncompatibleVersionError",
@@ -24,6 +26,10 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name in ("StereoStream", "StereoPair"):
+        from c3po import stereo
+
+        return getattr(stereo, name)
     if name == "Robot":
         from c3po.robot import Robot as _r
 

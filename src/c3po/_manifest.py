@@ -56,6 +56,8 @@ def parse_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
         joint_names[prefix.rstrip("/") or "default"] = list(arm.get("joint_names", []))
 
     return {
+        "native_slew": manifest.get("native_slew"),
+        "stereo_streams": manifest.get("stereo_streams", {}),
         "api_version": api_version,
         "station_model": station_model,
         "control_rate": control_rate,

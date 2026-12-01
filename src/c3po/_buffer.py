@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from io import BytesIO
 from typing import TYPE_CHECKING
 
@@ -37,14 +38,22 @@ class ObservationBuffer:
         self._latest: dict[str, np.ndarray] = {}
         self._event = threading.Event()
         self._last_frame_ids: dict[str, int] = {}
+        self._received_at: dict[str, float] = {}
 
-    def update(self, key: str, value: np.ndarray) -> None:
+    def update(
+        self, key: str, value: np.ndarray, *, received_at: float | None = None
+    ) -> None:
         """Store the latest value for *key*."""
         with self._lock:
             self._latest[key] = value
+            self._received_at[key] = (
+                time.monotonic() if received_at is None else received_at
+            )
         self._event.set()
 
-    def update_from_frame(self, frame: BinaryFrame) -> None:
+    def update_from_frame(
+        self, frame: BinaryFrame, *, received_at: float | None = None
+    ) -> None:
         """Decode a camera frame and store it as a ``np.ndarray``.
 
         Handles JPEG, PNG, raw RGB, and raw depth encodings.
@@ -101,6 +110,9 @@ class ObservationBuffer:
 
         with self._lock:
             self._latest[frame.camera_name] = arr
+            self._received_at[frame.camera_name] = (
+                time.monotonic() if received_at is None else received_at
+            )
         self._event.set()
 
     def get(self) -> dict[str, np.ndarray]:
@@ -122,8 +134,14 @@ class ObservationBuffer:
             self._event.clear()
         return result
 
+    def timestamps(self) -> dict[str, float]:
+        """Return local monotonic transport receipt times, not capture times."""
+        with self._lock:
+            return dict(self._received_at)
+
     def clear(self) -> None:
         """Clear all stored values."""
         with self._lock:
             self._latest.clear()
+            self._received_at.clear()
         self._event.clear()

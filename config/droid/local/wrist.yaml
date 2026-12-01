@@ -1,0 +1,13 @@
+parameters:
+  eye_on_hand: true
+  robot_base_frame: panda_link0
+  robot_effector_frame: tcp
+  tracking_base_frame: 14452055_left
+transformation:
+  x: -0.07549848588639901
+  y: 0.03617602502973771
+  z: -0.16044020079022986
+  qx: 0.1054520674649706
+  qy: -0.11194088139980049
+  qz: 0.702361252226478
+  qw: -0.6950091883634726

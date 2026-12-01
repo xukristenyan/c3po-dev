@@ -1,0 +1,72 @@
+c3po:
+  host: 10.42.0.1
+  port: 9090
+  policy_config: pi05_droid
+  execute_horizon: 10
+  urdf: /home/xkyan3/projects/beyond-pick-real/config/robots/droid_2f85/panda_robotiq_2f_85.urdf
+  flange_to_tcp:
+  - - 1.0
+    - 0.0
+    - 0.0
+    - 0.0
+  - - 0.0
+    - 1.0
+    - 0.0
+    - 0.0
+  - - 0.0
+    - 0.0
+    - 1.0
+    - 0.174
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+  tcp_source: nominal Robotiq +local-z offset; physical acceptance pending
+  home_joints:
+  - 0
+  - -0.6283185307179586
+  - 0
+  - -2.5132741228718345
+  - 0
+  - 1.8849555921538759
+  - 0
+  workspace:
+    x_min: 0.0
+    x_max: 0.75
+    y_min: -0.5
+    y_max: 0.45
+    z_min: -0.08
+    z_max: 0.8
+  cameras:
+    wrist:
+      name: wrist_zed
+      serial: '14452055'
+      mask: /home/xkyan3/projects/beyond-pick-real/config/gripper-masks/wrist-mask.png
+    exterior:
+      name: scene_zed
+      serial: '23474280'
+  fastfs:
+    host: 127.0.0.1
+    port: 5556
+  curobo:
+    host: 127.0.0.1
+    port: 5593
+    robot_config: curobo.yml
+    max_velocity: 0.25
+    table:
+      pose:
+      - 0.375
+      - -0.024999999999999994
+      - -0.08810000000000001
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      dims:
+      - 0.75
+      - 0.95
+      - 0.1
+perception:
+  calibration:
+    external: /home/xkyan3/projects/c3po/config/droid/local/external.yaml
+    wrist: /home/xkyan3/projects/c3po/config/droid/local/wrist.yaml
