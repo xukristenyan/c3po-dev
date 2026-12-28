@@ -380,8 +380,8 @@ stereo pairs do not overwrite independently resized legacy frames. Use the
 standalone `StereoStream` for observation-only tests without a control handshake.
 
 FastFS inference belongs to the consuming application and is not a c3po dependency.
-# DROID Workstation Integration
 
-For official OpenPI `pi05_droid` execution and RPent integration, see
-[the DROID workstation guide](docs/droid.md). This optional module provides
-15 Hz execution, calibrated RGB-D, Cartesian primitives, and offline tests.
+## DROID workstation
+
+The [workstation guide](docs/droid.md) covers the beyond-pick-real calibration,
+measured TCP motion with cuRobo, and offline tests.

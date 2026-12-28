@@ -20,7 +20,7 @@ dev = [
 ]
 
 [project.optional-dependencies]
-droid = ["scipy>=1.10", "PyYAML>=6", "msgpack>=1.0"]
+droid = ["scipy>=1.10", "PyYAML>=6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

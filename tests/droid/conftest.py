@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 pytest.importorskip("scipy")
-pytest.importorskip("msgpack")
 from websockets.sync.server import serve
 
 from c3po import Robot

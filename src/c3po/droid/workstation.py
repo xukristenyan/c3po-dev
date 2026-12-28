@@ -1,4 +1,4 @@
-"""Workstation-owned motion, state and camera integration; no RPent dependency."""
+"""Workstation motion, robot state and stereo camera integration."""
 
 from __future__ import annotations
 
@@ -28,8 +28,6 @@ def load_config(path: str | Path) -> dict:
     path = Path(path).expanduser().resolve()
     document = yaml.safe_load(path.read_text())
     config = document["c3po"]
-    if config.get("policy_config") != "pi05_droid":
-        raise ValueError("c3po integration requires official policy_config: pi05_droid")
 
     def resolve(value):
         target = Path(value).expanduser()
@@ -41,13 +39,6 @@ def load_config(path: str | Path) -> dict:
             camera["mask"] = resolve(camera["mask"])
     if set(config["cameras"]) != {"wrist", "exterior"}:
         raise ValueError("Expected wrist and exterior camera roles")
-    horizon = config["execute_horizon"]
-    if (
-        isinstance(horizon, bool)
-        or not isinstance(horizon, int)
-        or not 1 <= horizon <= 256
-    ):
-        raise ValueError("execute_horizon must be an integer in [1,256]")
     finite_array(config["home_joints"], (7,), "home_joints")
     return config
 
@@ -75,9 +66,9 @@ class DroidWorkstation:
             self.controller.close()
             raise
 
-    def observe(self, *, include_depth: bool = True) -> dict:
-        """Return RGB, optional depth and measured joints; capture is asynchronous."""
-        views = self.observer.capture(include_depth=include_depth)
+    def observe(self) -> dict:
+        """Return RGB-D plus current measured joints; camera/state are asynchronous."""
+        views = self.observer.capture()
         return {
             "views": views,
             "state": self.controller.snapshot(),

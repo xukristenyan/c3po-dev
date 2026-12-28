@@ -234,7 +234,7 @@ class CuroboPlanner:
         target = transform(target_tcp)
         tcp_to_flange = np.linalg.inv(self.kinematics.flange_to_tcp)
         pose = pose7(target @ tcp_to_flange)
-        # robot-tools uses wxyz; RPent artifacts use xyzw.
+        # Convert the xyzw quaternion from pose7 to wxyz for robot-tools.
         goal_pose = np.asarray(pose[[0, 1, 2, 6, 3, 4, 5]], np.float32)
         context = self._context()
         stage = MotionStage(

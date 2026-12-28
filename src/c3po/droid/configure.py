@@ -13,7 +13,7 @@ from .geometry import PandaKinematics, pose7, transform
 
 
 def handeye_document(matrix, *, parent: str, serial: str, eye_on_hand: bool) -> dict:
-    """Convert camera-to-parent SE(3) to RPent's existing easy_handeye format."""
+    """Convert camera-to-parent SE(3) to the easy_handeye format."""
     pose = pose7(matrix)
     return {
         "parameters": {
@@ -79,8 +79,6 @@ def create_profile(source: Path, output: Path, *, tcp_z: float = 0.174) -> Path:
         "c3po": {
             "host": "10.42.0.1",
             "port": 9090,
-            "policy_config": "pi05_droid",
-            "execute_horizon": 10,
             "urdf": str(urdf),
             "flange_to_tcp": flange_to_tcp.tolist(),
             "tcp_source": "nominal Robotiq +local-z offset; physical acceptance pending",
