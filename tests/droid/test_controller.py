@@ -130,6 +130,38 @@ def test_reference_dispatch_ends_without_settlement_gate(rig):
     np.testing.assert_allclose(controller.snapshot()[Q], start)
 
 
+def test_snapshot_after_requires_new_state_even_when_cached_state_is_fresh(rig):
+    station, controller = rig
+    station.frozen = True
+    time.sleep(0.05)  # Drain any observation already in transit.
+    after = time.monotonic()
+    controller.snapshot()
+    with pytest.raises(TimeoutError, match="not yet updated"):
+        controller.snapshot(after=after, wait=0.05)
+    station.q[0] += 0.01
+    station.frozen = False
+    measured = controller.snapshot(after=after, wait=0.35)
+    np.testing.assert_allclose(measured[Q], station.q)
+    assert not station.actions
+
+
+@pytest.mark.parametrize("seconds", [-0.1, 0.2])
+def test_joint_path_deadline_stops_references_and_holds(rig, seconds):
+    station, controller = rig
+    start = controller.snapshot()[Q]
+    path = np.linspace(start, start + 0.1, 40)
+    before = time.monotonic()
+    sent = controller.execute_path(path, deadline=before + seconds)
+    assert time.monotonic() - before < 0.6
+    assert 0 <= sent < len(path)
+    if seconds < 0:
+        assert sent == 0
+    else:
+        assert sent > 0
+    station.wait_for_hold()
+    assert np.allclose(station.actions[-1][1][DQ], 0)
+
+
 def test_transport_queue_receipt_time_is_not_ingestion_time(rig):
     _, controller = rig
     from c3po._buffer import ObservationBuffer

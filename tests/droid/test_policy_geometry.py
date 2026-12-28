@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -6,8 +7,9 @@ from scipy.spatial.transform import Rotation
 
 from c3po.droid.configure import handeye_document
 from c3po.droid.geometry import PandaKinematics, pose7, pose_error, retime
-from c3po.droid.observation import stereo_depth
+from c3po.droid.observation import StereoObservation, stereo_depth
 from c3po.droid.policy import OpenPIDroidPolicy, pack, policy_observation, unpack
+from c3po.stereo import StereoPair
 
 from .conftest import websocket_server
 
@@ -137,3 +139,113 @@ def test_stereo_metric_depth_offset_and_mask():
     assert depth[10, 25] == pytest.approx(1.0)
     assert depth[3, 25] == 0
     assert depth[10, 0] == 0  # No right-image correspondence.
+
+
+@pytest.fixture
+def stereo_observer(monkeypatch):
+    pytest.importorskip("robot_tools")
+
+    class Camera:
+        def __init__(self):
+            self.sequence = 0
+            self.after = {}
+            self.age = 0.0
+            self.serial = "123"
+
+        def get_stereo_pair(self, name, *, timeout, max_age, after):
+            assert after == self.after.get(name)
+            self.sequence += 1
+            capture_id = f"session:{self.sequence}"
+            self.after[name] = capture_id
+            rgb = np.full((8, 16, 3), self.sequence, np.uint8)
+            return StereoPair(
+                left_rgb=rgb,
+                right_rgb=rgb.copy(),
+                capture={"capture_id": capture_id},
+                calibration={
+                    "serial_number": self.serial,
+                    "left_K": [[100, 0, 8], [0, 100, 4], [0, 0, 1]],
+                    "right_K": [[100, 0, 8], [0, 100, 4], [0, 0, 1]],
+                    "baseline_m": 0.1,
+                    "height": 8,
+                    "width": 16,
+                },
+                received_monotonic=time.monotonic() - self.age,
+            )
+
+    class DepthService:
+        def __init__(self):
+            self.frames = []
+            self.unavailable = False
+            self.closed = False
+
+        def reconstruct(self, left, right):
+            if self.unavailable:
+                raise ConnectionError("FastFS unavailable")
+            self.frames.append(left.copy())
+            return SimpleNamespace(disparity=np.full(left.shape[:2], 2, np.float32))
+
+        def close(self):
+            self.closed = True
+
+    camera, depth = Camera(), DepthService()
+    monkeypatch.setattr(
+        "robot_tools.services.fastfs.FastFSClient", lambda **kwargs: depth
+    )
+    observer = StereoObservation(
+        camera,
+        {role: {"name": role, "serial": "123"} for role in ("wrist", "exterior")},
+        {"host": "127.0.0.1", "port": 1},
+    )
+    try:
+        yield observer, camera, depth
+    finally:
+        observer.close()
+        assert depth.closed
+
+
+def test_rgb_capture_skips_fastfs_and_depth_capture_uses_the_current_pair(
+    stereo_observer,
+):
+    observer, _, depth = stereo_observer
+    first = observer.capture()
+    assert len(depth.frames) == 2
+    for role in first:
+        assert first[role]["depth_m"][4, 8] == pytest.approx(5.0)
+
+    depth.unavailable = True
+    rgb = observer.capture(include_depth=False)
+    assert len(depth.frames) == 2
+    for role in rgb:
+        assert "depth_m" not in rgb[role]
+        assert rgb[role]["capture"] != first[role]["capture"]
+        assert not np.array_equal(rgb[role]["rgb"], first[role]["rgb"])
+    with pytest.raises(ConnectionError, match="FastFS unavailable"):
+        observer.capture()
+
+    depth.unavailable = False
+    latest = observer.capture()
+    assert len(depth.frames) == 4
+    for role, frame in zip(latest, depth.frames[-2:]):
+        np.testing.assert_array_equal(latest[role]["rgb"], frame)
+        assert latest[role]["capture"] != rgb[role]["capture"]
+        assert latest[role]["depth_m"][4, 8] == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("include_depth", [True, False])
+def test_camera_identity_check_applies_with_or_without_depth(
+    stereo_observer, include_depth
+):
+    observer, camera, depth = stereo_observer
+    camera.serial = "different-camera"
+    with pytest.raises(ValueError, match="Camera identity"):
+        observer.capture(include_depth=include_depth)
+    assert not depth.frames
+
+
+def test_rgb_capture_rejects_stale_frames(stereo_observer):
+    observer, camera, depth = stereo_observer
+    camera.age = 3.0
+    with pytest.raises(TimeoutError, match="older than 2 s"):
+        observer.capture(include_depth=False)
+    assert not depth.frames

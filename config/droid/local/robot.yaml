@@ -2,7 +2,7 @@ c3po:
   host: 10.42.0.1
   port: 9090
   policy_config: pi05_droid
-  execute_horizon: 10
+  execute_horizon: 15
   urdf: /home/xkyan3/projects/beyond-pick-real/config/robots/droid_2f85/panda_robotiq_2f_85.urdf
   flange_to_tcp:
   - - 1.0
@@ -21,7 +21,7 @@ c3po:
     - 0.0
     - 0.0
     - 1.0
-  tcp_source: nominal Robotiq +local-z offset; physical acceptance pending
+  tcp_source: Robotiq +local-z offset; physically verified by operator
   home_joints:
   - 0
   - -0.6283185307179586

@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial.transform import Rotation, Slerp
+from scipy.spatial.transform import Rotation
 
 from .controller import JOINT_NAMES, RATE, finite_array
 
@@ -224,53 +224,38 @@ class CuroboPlanner:
         return result
 
     def plan(self, start, target_tcp) -> np.ndarray:
-        """Solve a Cartesian TCP path with cuRobo IK and check the resulting route."""
-        from robot_tools.services.curobo.contract import CartesianPath, MotionStage
+        """Solve endpoint IK, then retime and collision-check joint interpolation.
 
-        current = self.kinematics.fk(start)
+        The intermediate TCP path is not constrained to a Cartesian line.
+        """
+        from robot_tools.services.curobo.contract import MotionStage
+
+        start = finite_array(start, (7,), "joints")
         target = transform(target_tcp)
-        distance, angle = pose_error(current, target)
-        count = max(2, int(np.ceil(max(distance / 0.01, angle / 0.04))) + 1)
-        if count > 72:
-            raise ValueError("Cartesian request exceeds the 72-knot planning bound")
-        fractions = np.linspace(0.0, 1.0, count)
-        rotations = Slerp(
-            [0.0, 1.0], Rotation.from_matrix([current[:3, :3], target[:3, :3]])
-        )(fractions)
-        flange_poses = []
         tcp_to_flange = np.linalg.inv(self.kinematics.flange_to_tcp)
-        for fraction, rotation in zip(fractions, rotations):
-            tcp = np.eye(4)
-            tcp[:3, :3] = rotation.as_matrix()
-            tcp[:3, 3] = current[:3, 3] * (1 - fraction) + target[:3, 3] * fraction
-            pose = pose7(tcp @ tcp_to_flange)
-            # robot-tools uses wxyz; RPent artifacts use xyzw.
-            flange_poses.append(pose[[0, 1, 2, 6, 3, 4, 5]])
-        poses = np.asarray(flange_poses, np.float32)
+        pose = pose7(target @ tcp_to_flange)
+        # robot-tools uses wxyz; RPent artifacts use xyzw.
+        goal_pose = np.asarray(pose[[0, 1, 2, 6, 3, 4, 5]], np.float32)
         context = self._context()
         stage = MotionStage(
             name="primitive",
-            goal_pose=poses[-1],
+            goal_pose=goal_pose,
             allowed_contacts=context.allowed_contacts,
-            cartesian_path=CartesianPath(poses=poses, final_tolerance=(0.003, 0.03)),
         )
         response = self.client.plan_motion(
             np.asarray(start, np.float32),
             [stage],
             scene=self.scene,
             joint_names=JOINT_NAMES,
-            mode="collision_aware",
+            mode="ik_only",
         )
-        if (
-            response.fake
-            or not response.success
-            or not response.stages[0].collision_checked
-        ):
+        if response.fake or not response.success:
             raise RuntimeError(f"cuRobo planning failed: {response.failure_code}")
         path = np.vstack([start, response.stages[0].positions])
         error = pose_error(self.kinematics.fk(path[-1]), target)
         if error[0] > 0.005 or error[1] > 0.04:
             raise RuntimeError(f"Planned TCP endpoint exceeds tolerance: {error}")
+        # IK-only results are unchecked; validate the actual retimed path here.
         return self.checked_path(path)
 
     def close(self) -> None:

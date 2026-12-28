@@ -34,6 +34,30 @@ Start r2d2 on the robot station, FastFS for stereo depth, and cuRobo for Cartesi
 moves and home requests. Their addresses must match `robot.yaml`; RPent connects
 to these services but does not start them.
 
+`move_delta` and `rotate_delta` repeatedly read measured joints and correct the
+remaining TCP error with cuRobo's `ik_only` mode. Each correction targets at most
+2 cm per base-frame axis and 0.1 rad of rotation. Each segment uses joint
+interpolation retimed at 15 Hz, with joint-limit, table, and self-collision checks.
+Intermediate TCP motion is not constrained to an exact Cartesian line.
+
+These primitives return `ok: true` only when measured position error is at most
+5 mm and orientation error is at most 0.04 rad. They stop corrections after a
+15 s command budget or a bounded iteration count and return `ok: false` if the
+target is not reached. A pending cuRobo request retains its service timeout;
+no further motion starts after the budget expires. Cancellation, stale state,
+and rejected paths abort the call. Additional IK requests and segment execution
+add latency; this is not the RLinf Cartesian impedance controller.
+
+VLA action chunks bypass this planner. With the standard 15-step `pi05_droid`
+output and `execute_horizon: 15`, `max_chunks=5` executes at most 75 action steps,
+with a fresh observation and inference between chunks. At 15 Hz, that is about
+5 seconds of action commands plus observation, transport, and inference time.
+
+During `vla_grasp`, the first observation and each chunk's final observation
+contain fresh RGB images and measured robot state without FastFS depth
+reconstruction. RPent's state capture still requests aligned RGB-D for saved
+artifacts and pixel back-projection. Keep FastFS running for those captures.
+
 In the OpenPI checkout and its own environment on the inference computer:
 
 ```bash

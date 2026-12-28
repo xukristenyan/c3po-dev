@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,12 @@ from c3po import Robot
 from .controller import TARGET_GAIN, DroidController, Q, finite_array
 from .geometry import CuroboPlanner, PandaKinematics, pose_error
 from .observation import StereoObservation
+
+POSITION_TOLERANCE_M = 0.005
+ROTATION_TOLERANCE_RAD = 0.04
+TRANSLATION_STEP_M = 0.02
+ROTATION_STEP_RAD = 0.1
+MOTION_TIMEOUT_S = 15.0
 
 
 def load_config(path: str | Path) -> dict:
@@ -68,9 +75,9 @@ class DroidWorkstation:
             self.controller.close()
             raise
 
-    def observe(self) -> dict:
-        """Return RGB-D plus current measured joints; camera/state are asynchronous."""
-        views = self.observer.capture()
+    def observe(self, *, include_depth: bool = True) -> dict:
+        """Return RGB, optional depth and measured joints; capture is asynchronous."""
+        views = self.observer.capture(include_depth=include_depth)
         return {
             "views": views,
             "state": self.controller.snapshot(),
@@ -99,30 +106,97 @@ class DroidWorkstation:
                 ):
                     raise ValueError(f"TCP path exceeds configured {axis} workspace")
 
-    def _execute(self, path, target):
-        self._check_workspace([self.kinematics.fk(q) for q in path])
-        self.controller.execute_path(path)
-        actual = self.kinematics.fk(self.controller.snapshot()[Q])
+    def _motion_result(self, actual, target):
         translation, rotation = pose_error(actual, target)
+        reached = (
+            translation <= POSITION_TOLERANCE_M and rotation <= ROTATION_TOLERANCE_RAD
+        )
         return {
-            "ok": True,
-            "completion": "reference_dispatched",
+            "ok": reached,
+            "completion": "reached" if reached else "not_reached",
             "position_error_m": translation,
             "rotation_error_rad": rotation,
         }
 
+    def _execute(self, path, target, *, deadline=None):
+        self._check_workspace([self.kinematics.fk(q) for q in path])
+        steps = self.controller.execute_path(path, deadline=deadline)
+        # A cached pre-dispatch sample must not decide arrival or the next IK seed.
+        measured = self.controller.snapshot(
+            after=time.monotonic(), wait=self.controller.state_timeout
+        )
+        self.controller.check_cancelled()
+        result = self._motion_result(self.kinematics.fk(measured[Q]), target)
+        result["steps_used"] = steps
+        return result
+
+    def _move_tcp(self, target):
+        """Correct bounded TCP increments from measured joints until arrival."""
+        deadline = time.monotonic() + MOTION_TIMEOUT_S
+        self._check_workspace([target])
+        self.controller.check_cancelled()
+        current = self.kinematics.fk(self.controller.snapshot()[Q])
+        distance = np.max(np.abs(target[:3, 3] - current[:3, 3]))
+        _, angle = pose_error(current, target)
+        max_iterations = max(
+            8,
+            4
+            * int(
+                np.ceil(max(distance / TRANSLATION_STEP_M, angle / ROTATION_STEP_RAD))
+            ),
+        )
+        iterations, steps = 0, 0
+        while iterations < max_iterations and time.monotonic() < deadline:
+            self.controller.check_cancelled()
+            start = self.controller.snapshot()[Q]
+            current = self.kinematics.fk(start)
+            if self._motion_result(current, target)["ok"]:
+                break
+            waypoint = current.copy()
+            waypoint[:3, 3] += np.clip(
+                target[:3, 3] - current[:3, 3], -TRANSLATION_STEP_M, TRANSLATION_STEP_M
+            )
+            rotation = Rotation.from_matrix(
+                target[:3, :3] @ current[:3, :3].T
+            ).as_rotvec()
+            angle = np.linalg.norm(rotation)
+            if angle > ROTATION_STEP_RAD:
+                rotation *= ROTATION_STEP_RAD / angle
+            waypoint[:3, :3] = (
+                Rotation.from_rotvec(rotation).as_matrix() @ current[:3, :3]
+            )
+            path = self._get_planner().plan(start, waypoint)
+            self.controller.check_cancelled()
+            # An outstanding cuRobo RPC can outlast the correction budget.
+            if time.monotonic() >= deadline:
+                break
+            result = self._execute(path, target, deadline=deadline)
+            iterations += 1
+            steps += result["steps_used"]
+            if result["ok"]:
+                break
+        self.controller.check_cancelled()
+        actual = self.kinematics.fk(self.controller.snapshot()[Q])
+        result = self._motion_result(actual, target)
+        if not result["ok"]:
+            if time.monotonic() >= deadline:
+                result["completion"] = "timeout"
+            elif iterations >= max_iterations:
+                result["completion"] = "iteration_limit"
+        result.update(correction_iterations=iterations, steps_used=steps)
+        return result
+
     def move_delta(self, delta) -> dict:
-        """Move the TCP by base-frame metres through collision-checked IK."""
+        """Correct a base-frame TCP displacement using measured-state IK steps."""
         delta = finite_array(delta, (3,), "delta_xyz")
         with self._motion_lock:
             start = self.controller.snapshot()[Q]
             target = self.kinematics.fk(start)
             target[:3, 3] += delta
-            self._check_workspace([target])
-            return self._execute(self._get_planner().plan(start, target), target)
+            return self._move_tcp(target)
 
     def rotate_delta(self, delta) -> dict:
-        """Left-compose extrinsic xyz Euler radians, keeping TCP position fixed."""
+        """Correct extrinsic xyz rotation while targeting the initial TCP position."""
         delta = finite_array(delta, (3,), "delta_rpy")
         with self._motion_lock:
             start = self.controller.snapshot()[Q]
@@ -130,7 +204,7 @@ class DroidWorkstation:
             target[:3, :3] = (
                 Rotation.from_euler("xyz", delta).as_matrix() @ target[:3, :3]
             )
-            return self._execute(self._get_planner().plan(start, target), target)
+            return self._move_tcp(target)
 
     def home(self) -> dict:
         """Explicitly track the configured home joints; preserve the gripper target."""

@@ -4,6 +4,7 @@ import concurrent.futures
 import threading
 import time
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ pytest.importorskip("rpent")
 from robots.franka.c3po_server import C3poBackend, C3poEnvFacade, OpenPIDroidFacade
 from robots.franka.env_client import FrankaEnvClient
 from robots.franka.tools import FrankaPrimitives, dump_state
-from rpent.robots.components.pi05_vla_client import Pi05VLAClient
+from components.models.openpi.client import Pi05VLAClient
 from rpent.session import EnvState
 from rpent.utils.rpc.http_rpc import HttpRpcClient, HttpRpcServer
 
@@ -45,19 +46,17 @@ def station_adapter(controller, panda_urdf):
     offset[2, 3] = 0.174
     kin = PandaKinematics(panda_urdf, offset)
 
-    def observe():
+    def capture(*, include_depth=True):
+        station.observation_depths.append(include_depth)
         return {
-            "state": controller.snapshot(),
-            "views": {
-                role: {
-                    "rgb": np.full((16, 24, 3), color, np.uint8),
-                    "depth_m": np.ones((16, 24), np.float32),
-                    "K": np.eye(3),
-                    "capture": {"fake": True},
-                    "calibration": {"fake": True},
-                }
-                for role, color in [("wrist", [255, 0, 0]), ("exterior", [0, 255, 0])]
-            },
+            role: {
+                "rgb": np.full((16, 24, 3), color, np.uint8),
+                **({"depth_m": np.ones((16, 24), np.float32)} if include_depth else {}),
+                "K": np.eye(3),
+                "capture": {"fake": True},
+                "calibration": {"fake": True},
+            }
+            for role, color in [("wrist", [255, 0, 0]), ("exterior", [0, 255, 0])]
         }
 
     # Supply the real workstation's owned state around the loopback controller.
@@ -65,7 +64,8 @@ def station_adapter(controller, panda_urdf):
     station = DroidWorkstation.__new__(DroidWorkstation)
     station.controller = controller
     station.kinematics = kin
-    station.observe = observe
+    station.observer = SimpleNamespace(capture=capture)
+    station.observation_depths = []
     station.config = {
         "tcp_source": "test fixture",
         "execute_horizon": 3,
@@ -119,6 +119,8 @@ def test_vla_grasp_full_loopback_chain(rig, panda_urdf, tmp_path, monkeypatch):
                 returned_chunks = []
 
                 def checked_predict(*args, **kwargs):
+                    assert "main_depths" not in args[0]
+                    assert "extra_view_depths" not in args[0]
                     actions = predict(*args, **kwargs)
                     np.testing.assert_array_equal(actions, model_actions)
                     returned_chunks.append(actions.copy())
@@ -136,6 +138,9 @@ def test_vla_grasp_full_loopback_chain(rig, panda_urdf, tmp_path, monkeypatch):
                 assert result.data["last_chunk"]["steps"] == 3
                 assert result.data["last_chunk"]["terminated"] is False
                 assert result.data["last_chunk"]["info"]["task_success"] is None
+                assert "main_depths" not in result.data["last_chunk"]["observation"]
+                assert station.observation_depths == [False, False, False]
+                assert "depth_unit" not in env.get_camera_meta()
                 assert len(model_inputs) == 2
                 assert len(returned_chunks) == 2
                 assert model_inputs[0]["prompt"] == "pick the mug"
@@ -163,6 +168,12 @@ def test_vla_grasp_full_loopback_chain(rig, panda_urdf, tmp_path, monkeypatch):
                 )
                 assert state.exists("wrist.png", step=record.step_idx)
                 assert state.exists("camera_depth.npy", step=record.step_idx)
+                assert station.observation_depths == [False, False, False, True]
+                assert env.get_camera_meta()["depth_unit"] == "metres"
+                rgb = env.get_observation(include_depth=False)
+                assert "main_depths" not in rgb
+                assert "extra_view_depths" not in rgb
+                assert "depth_unit" not in env.get_camera_meta()
                 assert len(record.state["raw_base_state"]["tcp_pose"]) == 7
         finally:
             policy.close()

@@ -155,8 +155,8 @@ class DroidController:
                     self._lock.notify_all()
                 LOG.exception("DROID observation stream failed")
 
-    def snapshot(self, *, wait: float = 0.0) -> dict:
-        """Return measured state with fresh joints and gripper receipt times."""
+    def snapshot(self, *, wait: float = 0.0, after: float | None = None) -> dict:
+        """Return fresh measured state, optionally received after a monotonic time."""
         deadline = time.monotonic() + wait
         with self._lock:
             while True:
@@ -172,12 +172,15 @@ class DroidController:
                     for k in (Q, DQ, GRIPPER)
                     if k not in self._snapshot
                     or now - self._times.get(k, 0) > self.state_timeout
+                    or (after is not None and self._times.get(k, 0) <= after)
                 ]
                 if not missing:
                     return {k: v.copy() for k, v in self._snapshot.items()}
                 remaining = deadline - now
                 if remaining <= 0:
-                    raise TimeoutError(f"Missing or stale observations: {missing}")
+                    raise TimeoutError(
+                        f"Missing, stale, or not yet updated observations: {missing}"
+                    )
                 self._lock.wait(remaining)
 
     def _write(self, action):
@@ -251,10 +254,7 @@ class DroidController:
             raise RuntimeError("Another DROID motion is active")
         try:
             self.snapshot()
-            if self._cancelled.is_set():
-                raise InterruptedError(
-                    "DROID execution is paused; explicitly resume before motion"
-                )
+            self.check_cancelled()
             job = _Job(step)
             with self._lock:
                 if self._send_error is not None:
@@ -289,8 +289,8 @@ class DroidController:
             timeout=(len(chunk) + 3) / RATE + 2,
         )
 
-    def execute_path(self, positions) -> int:
-        """Send the 15 Hz reference once, preserving the current gripper target."""
+    def execute_path(self, positions, *, deadline: float | None = None) -> int:
+        """Send references until complete or the monotonic deadline; preserve grip."""
         path = np.asarray(positions, float)
         if (
             path.ndim != 2
@@ -299,18 +299,25 @@ class DroidController:
             or not np.isfinite(path).all()
         ):
             raise ValueError("positions must be finite [1..20000,7]")
+        if deadline is not None and not np.isfinite(deadline):
+            raise ValueError("deadline must be a finite monotonic time")
         grip = self._gripper
         if grip is None or not np.isfinite(grip) or not 0 <= grip <= 1:
             raise ValueError("gripper must be in [0,1]")
 
         def step(obs, i):
-            if i >= len(path):
+            if i >= len(path) or (
+                deadline is not None and time.monotonic() >= deadline
+            ):
                 return None
             return np.r_[joint_target_action(path[i], obs[Q]), grip]
 
+        timeout = (len(path) + 3) / RATE + 2
+        if deadline is not None:
+            timeout = min(timeout, max(0.0, deadline - time.monotonic()) + 3 / RATE + 2)
         return self._run(
             step,
-            timeout=(len(path) + 3) / RATE + 2,
+            timeout=timeout,
         )
 
     def set_gripper(self, *, open: bool, seconds: float = 1.0) -> int:
@@ -330,6 +337,13 @@ class DroidController:
         with self._lock:
             if self._job is not None:
                 self._job.cancel.set()
+
+    def check_cancelled(self) -> None:
+        """Reject further motion or planning until cancellation is resumed."""
+        if self._cancelled.is_set():
+            raise InterruptedError(
+                "DROID execution is paused; explicitly resume before motion"
+            )
 
     def resume(self) -> None:
         """Allow new execution after cancelled operations have drained."""

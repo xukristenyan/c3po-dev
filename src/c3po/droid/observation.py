@@ -1,4 +1,4 @@
-"""Calibrated rectified stereo capture with metric FastFS depth."""
+"""Calibrated rectified stereo capture with optional metric FastFS depth."""
 
 from __future__ import annotations
 
@@ -83,8 +83,8 @@ class StereoObservation:
             host=fastfs["host"], port=fastfs["port"], timeout_ms=10000, wait=False
         )
 
-    def capture(self) -> dict:
-        """Capture both calibrated left RGB views and aligned depth in metres."""
+    def capture(self, *, include_depth: bool = True) -> dict:
+        """Capture fresh left RGB views; reconstruct aligned depth when requested."""
         with self._lock:
             result = {}
             for role, config in self.cameras.items():
@@ -99,24 +99,27 @@ class StereoObservation:
                     raise ValueError(
                         f"Camera identity differs from calibration for {role}"
                     )
-                depth, k = stereo_depth(
-                    pair,
-                    self.client.reconstruct(pair.left_rgb, pair.right_rgb).disparity,
-                    mask=self._masks.get(role),
-                )
                 result[role] = {
                     "rgb": pair.left_rgb,
-                    "depth_m": depth,
-                    "K": k,
+                    "K": np.asarray(pair.calibration["left_K"], float),
                     "received_at": pair.received_monotonic,
                     "capture": pair.capture,
                     "calibration": pair.calibration,
                 }
+                if include_depth:
+                    depth, k = stereo_depth(
+                        pair,
+                        self.client.reconstruct(
+                            pair.left_rgb, pair.right_rgb
+                        ).disparity,
+                        mask=self._masks.get(role),
+                    )
+                    result[role].update(depth_m=depth, K=k)
             if any(
                 time.monotonic() - view["received_at"] > 2.0 for view in result.values()
             ):
                 raise TimeoutError(
-                    "Stereo reconstruction returned observations older than 2 s"
+                    "Stereo capture returned observations older than 2 s"
                 )
             return result
 
