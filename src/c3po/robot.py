@@ -33,6 +33,7 @@ from c3po._protocol import (
     DescribeRequest,
     Observation,
     ResetEpisode,
+    SlewTo,
     SpecRequest,
     SpecResponse,
     StartRecording,
@@ -87,6 +88,8 @@ class Robot:
         self._rate = float(rate)
         self._on_status_callback = None
         self._dataset_urls: dict[str, str] = {}  # name -> HTTP URL
+        self._stereo_streams = {}
+        self._port = port
         self._host = host
 
         # -- connect transport --------------------------------------------------
@@ -241,13 +244,73 @@ class Robot:
     # Public API
     # ------------------------------------------------------------------
 
+    @property
+    def native_slew_policy(self) -> dict:
+        """Native startup slew capability; absent on older servers."""
+        policy = self._manifest.get("native_slew")
+        if not isinstance(policy, dict) or policy.get("version") != 1:
+            raise RuntimeError(
+                "Server lacks native_slew v1; update r2d2-dev before execution"
+            )
+        return dict(policy)
+
+    def slew_to(
+        self,
+        target,
+        *,
+        start,
+        gripper,
+        start_gripper,
+        request_id,
+        policy,
+        speed_scale=1.0,
+    ):
+        """Submit one native move; consume step(None) for observations/status.
+
+        Status events native_slew_complete / native_slew_failed carry request_id.
+        This command cannot be cancelled through c3po. Disconnect does not stop
+        the native move. It does not create or reset a recording episode.
+        """
+        self._check_connected()
+        if policy != self.native_slew_policy:
+            raise ValueError(
+                "Supplied native slew policy does not match the station policy"
+            )
+        if (
+            isinstance(speed_scale, bool)
+            or not np.isfinite(speed_scale)
+            or not 0.1 <= speed_scale <= 1.0
+        ):
+            raise ValueError("speed_scale must be within [0.1, 1.0]")
+        if "speed_scale_min" not in policy:
+            raise RuntimeError("Server lacks slew speed configuration; update r2d2-dev")
+        target, start = np.asarray(target, float), np.asarray(start, float)
+        if any(q.shape != (7,) or not np.all(np.isfinite(q)) for q in (target, start)):
+            raise ValueError("Expected seven finite joints")
+        if not all(np.isfinite(g) and 0 <= g <= 1 for g in (gripper, start_gripper)):
+            raise ValueError("Gripper must be finite in [0, 1]")
+        if not isinstance(request_id, str) or not 8 <= len(request_id) <= 128:
+            raise ValueError("Invalid slew request ID")
+        self._transport.send_json(
+            SlewTo(
+                request_id,
+                target.tolist(),
+                start.tolist(),
+                float(gripper),
+                float(start_gripper),
+                dict(policy),
+                float(speed_scale),
+            )
+        )
+
     def reset(self) -> dict[str, np.ndarray]:
         """Signal a new episode and return the first observation snapshot.
 
         Blocks until at least one observation has been received for every
         expected key (joint state, camera frames, controller readings).
 
-        Call once at the start of each episode.
+        On a DROID station this also physically resets the arm and opens the
+        gripper. It is not an episode-only operation or a reviewed slew API.
         """
         self._check_connected()
 
@@ -302,30 +365,84 @@ class Robot:
 
         # -- send action -----------------------------------------------------
         if action is not None:
-            self._validate_action(action)
-            self._transport.send_json(
-                Action(
-                    data={
-                        k: v.astype(np.float64).ravel().tolist()
-                        for k, v in action.items()
-                    },
-                    reward=reward,
-                    done=done,
-                )
+            self.send_action(action, reward=reward, done=done)
+
+        return self.receive_observation()
+
+    def send_action(
+        self, action: dict[str, np.ndarray], *, reward: float = 0.0, done: bool = False
+    ) -> None:
+        """Send without receiving; one other thread may own observation reads."""
+        self._check_connected()
+        self._validate_action(action)
+        self._transport.send_json(
+            Action(
+                data={
+                    k: v.astype(np.float64).ravel().tolist() for k, v in action.items()
+                },
+                reward=reward,
+                done=done,
             )
+        )
+
+    @property
+    def observation_timestamps(self) -> dict[str, float]:
+        """Local monotonic receipt times per key; these are not capture times."""
+        return self._buffer.timestamps()
+
+    def receive_observation(self, *, timeout: float = 5.0) -> dict[str, np.ndarray]:
+        """Ingest through one state packet without sending a robot command.
+
+        Exactly one caller must own reads, including reset, step and spec calls.
+        """
+        self._check_connected()
+        deadline = time.monotonic() + timeout
 
         # -- drain messages until the next Observation -----------------------
         while True:
-            msg = self._transport.recv(timeout=5.0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RobotDisconnectedError("Timed out waiting for a state packet")
+            msg = self._transport.recv(timeout=remaining)
             self._ingest(msg)
             if isinstance(msg, Observation):
                 return self._buffer.get()
+
+    @property
+    def stereo_cameras(self):
+        """Stereo-capable cameras advertised by the station."""
+        return list(self._manifest.get("stereo_streams", {}))
+
+    def get_stereo_pair(
+        self, camera="wrist_zed", *, timeout=5.0, max_age=0.5, after=None
+    ):
+        """Read an atomic pair on a dedicated background camera connection."""
+        from c3po.stereo import StereoStream
+
+        if self._closed:
+            raise RobotDisconnectedError("Robot closed")
+        if camera not in self.stereo_cameras:
+            raise ValueError(f"Stereo camera {camera!r} is not advertised")
+        if camera not in self._stereo_streams:
+            self._stereo_streams[camera] = StereoStream(
+                camera, host=self._host, port=self._port
+            ).connect()
+        return self._stereo_streams[camera].get_pair(
+            timeout=timeout, max_age=max_age, after=after
+        )
 
     def close(self) -> None:
         """Disconnect from the station and release resources."""
         if self._closed:
             return
         self._closed = True
+        streams = getattr(self, "_stereo_streams", {})
+        for stream in streams.values():
+            try:
+                stream.close()
+            except Exception:
+                logger.exception("Failed to close stereo stream")
+        streams.clear()
         if self._recording:
             try:
                 self._transport.send_json(StopRecording())
@@ -368,7 +485,9 @@ class Robot:
         self._check_connected()
         self._transport.send_json(DeleteDataset(name=name))
 
-    def wait_for_status(self, event: str, timeout: float = 60.0) -> StatusMessage | None:
+    def wait_for_status(
+        self, event: str, timeout: float = 60.0
+    ) -> StatusMessage | None:
         """Drain incoming messages until a StatusMessage with *event* arrives.
 
         Unlike :meth:`step` — which only returns on the next Observation —
@@ -472,7 +591,9 @@ class Robot:
                 super().__init__()
                 self.links: list[str] = []
 
-            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            def handle_starttag(
+                self, tag: str, attrs: list[tuple[str, str | None]]
+            ) -> None:
                 if tag == "a":
                     for attr, val in attrs:
                         if attr == "href" and val:
@@ -603,9 +724,15 @@ class Robot:
         """Update the buffer from an incoming protocol message."""
         if isinstance(msg, Observation):
             for key, value in msg.data.items():
-                self._buffer.update(key, np.array(value, dtype=np.float64))
+                self._buffer.update(
+                    key,
+                    np.array(value, dtype=np.float64),
+                    received_at=self._transport.last_received_at,
+                )
         elif isinstance(msg, BinaryFrame):
-            self._buffer.update_from_frame(msg)
+            self._buffer.update_from_frame(
+                msg, received_at=self._transport.last_received_at
+            )
         elif isinstance(msg, StatusMessage):
             # Capture dataset_ready URLs for later download.
             if msg.event == "dataset_ready" and "url" in (msg.data or {}):
@@ -613,9 +740,7 @@ class Robot:
                 if name:
                     self._dataset_urls[name] = msg.data["url"]
             level = (
-                logging.WARNING
-                if msg.event == "watchdog_triggered"
-                else logging.INFO
+                logging.WARNING if msg.event == "watchdog_triggered" else logging.INFO
             )
             logger.log(
                 level,

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from typing import Any
 
 import websocket
@@ -45,6 +46,7 @@ class WebSocketTransport(Transport):
         self._recv_queue: queue.Queue[Any] = queue.Queue()
         self._connected = threading.Event()
         self._error: Exception | None = None
+        self.last_received_at: float = 0.0
 
     # ------------------------------------------------------------------
     # Transport interface
@@ -133,7 +135,8 @@ class WebSocketTransport(Transport):
         if isinstance(msg, _ConnectionClosed):
             raise RobotDisconnectedError("Connection to r2d2 was closed.")
 
-        return msg
+        self.last_received_at, message = msg
+        return message
 
     # ------------------------------------------------------------------
     # WebSocket callbacks (run in ws thread)
@@ -155,7 +158,7 @@ class WebSocketTransport(Transport):
                 msg = decode_json_message(raw)
             else:
                 msg = decode_binary_frame(raw)
-            self._recv_queue.put(msg)
+            self._recv_queue.put((time.monotonic(), msg))
         except Exception as exc:
             logger.warning("Failed to decode incoming message: %s", exc)
 
